@@ -90,4 +90,16 @@ describe("AdminPage return navigation", () => {
     expect(await screen.findByRole("heading", { name: "選擇功能" })).toBeInTheDocument();
     expect(screen.queryByText("QR generator panel")).not.toBeInTheDocument();
   });
+
+  it("returns from the traffic light panel using the lower back button", async () => {
+    render(
+      <MemoryRouter initialEntries={["/admin?view=traffic-light"]}>
+        <AdminPage />
+      </MemoryRouter>
+    );
+    await screen.findByText("Traffic light panel");
+    fireEvent.click(screen.getByRole("button", { name: "← 返回管理首頁" }));
+    expect(await screen.findByRole("heading", { name: "選擇功能" })).toBeInTheDocument();
+    expect(screen.queryByText("Traffic light panel")).not.toBeInTheDocument();
+  });
 });
