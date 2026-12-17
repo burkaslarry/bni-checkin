@@ -5262,3 +5262,7 @@ a.button {
     grid-template-columns: 1fr;
   }
 }
+.batch-member-item--attended {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

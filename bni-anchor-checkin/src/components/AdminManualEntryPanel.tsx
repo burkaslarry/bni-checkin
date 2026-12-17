@@ -9,6 +9,7 @@ import {
   getGuests,
   getObservers,
   getCurrentEvent,
+  getReportData,
   logAttendance,
   MemberInfo,
   GuestInfo,
@@ -65,13 +66,14 @@ const BatchPersonRow = memo(function BatchPersonRow({
 }) {
   return (
     <label
-      className={`batch-member-item batch-member-item--${person.type} ${selected ? "selected" : ""}`}
+      className={`batch-member-item batch-member-item--${person.type} ${selected ? "selected" : ""} ${person.attended ? "batch-member-item--attended" : ""}`}
     >
       <input
         type="checkbox"
         checked={selected}
+        disabled={person.attended}
         onChange={() => onToggle(person.key)}
-        aria-label={`${person.name} ${selected ? "已選" : "未選"}`}
+        aria-label={`${person.name} ${person.attended ? "已簽到" : selected ? "已選" : "未選"}`}
       />
       <div className="member-info">
         <span className="member-name">
@@ -84,8 +86,8 @@ const BatchPersonRow = memo(function BatchPersonRow({
         {person.type === "guest" && person.referrer && (
           <span className="hint batch-item-meta">邀請人: {person.referrer}</span>
         )}
-        {person.type === "observer" && person.attended && (
-          <span className="hint batch-item-meta">已出席</span>
+        {person.attended && (
+          <span className="hint batch-item-meta">{person.type === "observer" ? "已出席" : "已簽到"} · 當前活動</span>
         )}
       </div>
     </label>
@@ -116,10 +118,13 @@ export const AdminManualEntryPanel = ({ onNotify }: AdminManualEntryPanelProps) 
   const [noCurrentEvent, setNoCurrentEvent] = useState(false);
   const [loadingEvent, setLoadingEvent] = useState(true);
   const [listLoading, setListLoading] = useState(false);
+  const [searchName, setSearchName] = useState("");
+  const [checkedInPeople, setCheckedInPeople] = useState<Set<string>>(new Set());
 
   const reloadLists = useCallback(async () => {
     try {
       setListLoading(true);
+      setSelectedPeople(new Set());
       const ev = await getCurrentEvent();
       setCurrentEvent(ev ?? null);
       const eventDate = ev?.date ?? "";
@@ -128,6 +133,16 @@ export const AdminManualEntryPanel = ({ onNotify }: AdminManualEntryPanelProps) 
       const membersData = await getMembers();
       const guestList = eventDate ? (await getGuests(eventDate)).guests ?? [] : [];
       const observerList = eventDate ? (await getObservers(eventDate)).observers ?? [] : [];
+      const report = ev ? await getReportData(ev.id) : null;
+      const attendedKeys = new Set<string>();
+      for (const attendee of report?.attendees ?? []) {
+        const type = attendee.role === "MEMBER" ? "member" : "guest";
+        attendedKeys.add(personKey(type, attendee.memberName.trim().toLowerCase()));
+      }
+      for (const observer of observerList) {
+        if (observer.attended) attendedKeys.add(personKey("observer", observer.name.trim().toLowerCase()));
+      }
+      setCheckedInPeople(attendedKeys);
 
       setMembers(membersData.members);
       setGuests(guestList);
@@ -161,10 +176,6 @@ export const AdminManualEntryPanel = ({ onNotify }: AdminManualEntryPanelProps) 
       setListLoading(false);
     }
   }, [onNotify]);
-
-  useEffect(() => {
-    void reloadLists();
-  }, [reloadLists]);
 
   useEffect(() => {
     if (mode === "batch") {
@@ -215,8 +226,14 @@ export const AdminManualEntryPanel = ({ onNotify }: AdminManualEntryPanelProps) 
         });
       }
     }
-    return rows;
-  }, [visibleTypes, members, guests, observers]);
+    const query = searchName.trim().toLowerCase();
+    return rows
+      .map((person) => ({
+        ...person,
+        attended: checkedInPeople.has(personKey(person.type, person.name.trim().toLowerCase())),
+      }))
+      .filter((person) => !query || person.name.toLowerCase().includes(query));
+  }, [visibleTypes, members, guests, observers, searchName, checkedInPeople]);
 
   const deletableSelected = useMemo(
     () =>
@@ -353,13 +370,15 @@ export const AdminManualEntryPanel = ({ onNotify }: AdminManualEntryPanelProps) 
   };
 
   const togglePersonSelection = useCallback((key: string) => {
+    const separator = key.indexOf(":");
+    if (checkedInPeople.has(personKey(key.slice(0, separator) as AttendeeKind, key.slice(separator + 1).trim().toLowerCase()))) return;
     setSelectedPeople((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
       return next;
     });
-  }, []);
+  }, [checkedInPeople]);
 
   const toggleVisibleType = (type: AttendeeKind) => {
     setVisibleTypes((prev) => {
@@ -399,7 +418,7 @@ export const AdminManualEntryPanel = ({ onNotify }: AdminManualEntryPanelProps) 
         const [type, ...nameParts] = key.split(":");
         const personName = nameParts.join(":");
         const person = batchList.find((p) => p.name === personName && p.type === type);
-        if (!person) continue;
+        if (!person || checkedInPeople.has(personKey(person.type, person.name.trim().toLowerCase()))) continue;
 
         if (person.type === "observer") {
           await logAttendance(
@@ -412,7 +431,7 @@ export const AdminManualEntryPanel = ({ onNotify }: AdminManualEntryPanelProps) 
             "present"
           );
         } else {
-          await checkIn({
+          const result = await checkIn({
             name: personName,
             type: person.type,
             domain: person.domain,
@@ -420,7 +439,9 @@ export const AdminManualEntryPanel = ({ onNotify }: AdminManualEntryPanelProps) 
             role: person.type === "member" ? "MEMBER" : "GUEST",
             referrer: person.referrer,
           });
+          if (result.status !== "success") throw new Error(result.message);
         }
+        setCheckedInPeople((prev) => new Set(prev).add(personKey(person.type, person.name.trim().toLowerCase())));
         successCount++;
       } catch {
         failCount++;
@@ -492,7 +513,7 @@ export const AdminManualEntryPanel = ({ onNotify }: AdminManualEntryPanelProps) 
     if (visiblePeople.length === 0) {
       return (
         <div className="empty-state">
-          <p className="hint">所選類別暫無名單，請勾選其他類型或重新載入</p>
+          <p className="hint">{searchName.trim() ? "搵唔到符合姓名嘅人，請修改搜尋或勾選其他類型" : "所選類別暫無名單，請勾選其他類型或重新載入"}</p>
         </div>
       );
     }
@@ -661,6 +682,19 @@ export const AdminManualEntryPanel = ({ onNotify }: AdminManualEntryPanelProps) 
               })}
             </div>
 
+            <div className="form-group">
+              <label htmlFor="batch-search-name">搜尋姓名 Search name</label>
+              <input
+                id="batch-search-name"
+                type="search"
+                className="input-field"
+                placeholder="輸入中文或英文姓名…"
+                value={searchName}
+                onChange={(e) => setSearchName(e.target.value)}
+              />
+              <p className="hint">已簽到／已出席嘅人會停用，無法重複選取。</p>
+            </div>
+
             {showCheckInTime && (
               <div className="form-group">
                 <label htmlFor="batch-time">簽到時間 Check-in Time</label>
@@ -695,7 +729,7 @@ export const AdminManualEntryPanel = ({ onNotify }: AdminManualEntryPanelProps) 
               className="button submit-button manual-entry-batch-submit"
               type="button"
               onClick={handleBatchCheckIn}
-              disabled={selectedPeople.size === 0 || batchSubmitting || deletingSelected}
+              disabled={selectedPeople.size === 0 || batchSubmitting || deletingSelected || listLoading}
             >
               {batchSubmitting ? "批量處理中..." : `✅ 批量簽到 / 標記出席 (${selectedPeople.size} 位)`}
             </button>

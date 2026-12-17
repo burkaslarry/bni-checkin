@@ -192,7 +192,11 @@ export default function AdminPage() {
           <Link to={adminHref("/report")} className="ghost-button" style={{ marginRight: "0.5rem" }}>
             📊 即時報告
           </Link>
-          <Link to={adminHref("/admin")} className="ghost-button back-home-btn">
+          <Link
+            to={adminHref("/admin")}
+            className="ghost-button back-home-btn"
+            onClick={() => setActiveView("home")}
+          >
             ← 返回首頁
           </Link>
         </div>
